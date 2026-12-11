@@ -218,12 +218,15 @@ h1 .b{display:block;margin-top:2px;font-weight:600;font-size:clamp(28px,5.8vh,44
 .details .place dd span{display:block}
 
 .gala,.tagl{display:none}
+.rsvp{order:1}
+.details{order:2}
+.dress{order:3}
 
 /* ---------- Personal greeting (no reply form) ---------- */
 .rsvp{display:grid;align-content:center;justify-items:center;min-height:clamp(78px,13vh,160px);min-height:clamp(78px,13svh,160px)}
 .lbl{display:block;width:100%;margin:0 0 2px;padding:0;text-align:center;font:500 10px/1.6 var(--label);letter-spacing:.24em;text-indent:.24em;text-transform:uppercase;color:var(--gold)}
 .gname{
-  margin:0;width:100%;padding:2px 4px 6px;text-align:center;overflow-wrap:anywhere;
+  margin:0;width:100%;padding:2px 4px 6px;text-align:center;white-space:nowrap;
   border-bottom:1px solid color-mix(in srgb,var(--cream) 45%,transparent);
   font:600 clamp(36px,6.4vh,52px)/1.15 var(--hand);font-size:clamp(36px,6.4svh,52px);color:var(--cream);
 }
@@ -379,7 +382,7 @@ html.has-intro .snd{display:none}
     <div class="side">
     <dl class="details">
       <div><dt>Огноо</dt><dd>2026.12.19 • Бямба гараг</dd></div>
-      <div><dt>Цаг</dt><dd>17:00-ээс</dd></div>
+      <div><dt>Цаг</dt><dd>17:00</dd></div>
       <div class="place"><dt>Байршил</dt><dd><span>9 Seoul street, Twin Tower 2,</span> <span>15 давхар</span></dd></div>
     </dl>
 
@@ -387,7 +390,7 @@ html.has-intro .snd{display:none}
       <p class="gname" id="gName">Эрхэм зочин</p>
       <p class="gmsg">Таныг тэсэн ядан хүлээж байна.</p>
     </section>
-    <p class="dress"><span>Dress code</span>Хамгийн ганган төрхөөрөө ирээрэй</p>
+    <p class="dress"><span>Dress code</span>Хамгийн ганганаараа ирээрэй</p>
     </div>
     <button class="snd" id="snd" type="button" aria-pressed="false" aria-label="Дуу асаах">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -401,10 +404,11 @@ html.has-intro .snd{display:none}
 
 
 <script>
-/* Sound: original generative music made with Web Audio. Starts on the first tap, never from a file. */
+/* Sound: loops music.mp3 (gapless, Web Audio). If the file cannot load, the built-in Web Audio bells play instead. Starts on the first tap. */
 var Snd=(function(){
   var AC=window.AudioContext||window.webkitAudioContext;
-  var ctx=null,master=null,dry=null,verb=null,timer=null,on=false,ei=0,loopT=0,n=0,silent=null;
+  var ctx=null,master=null,fm=null,dry=null,verb=null,timer=null,on=false,ei=0,loopT=0,n=0,silent=null;
+  var raw=null,buf=null,src=null,fileState="idle",dec=false,playing=null,ls=0,le=0,FV=.7,waitT=null;
   var btn=document.getElementById("snd");
   var BEAT=60/72;
   function hz(m){return 440*Math.pow(2,(m-69)/12)}
@@ -469,11 +473,13 @@ var Snd=(function(){
     try{
       ctx=new AC();
       master=ctx.createGain();master.gain.value=0;
+      fm=ctx.createGain();fm.gain.value=FV;fm.connect(ctx.destination);
       var comp=ctx.createDynamicsCompressor();
       master.connect(comp);comp.connect(ctx.destination);
       dry=ctx.createGain();dry.gain.value=.85;dry.connect(master);
       verb=ctx.createConvolver();verb.buffer=impulse(2.8,2.4);
       var vg=ctx.createGain();vg.gain.value=.6;verb.connect(vg);vg.connect(master);
+      decode();
       return true;
     }catch(e){ctx=null;return false}
   }
@@ -528,25 +534,81 @@ var Snd=(function(){
     btn.setAttribute("aria-pressed",on?"true":"false");
     btn.setAttribute("aria-label",on?"Дууг унтраах":"Дуу асаах");
   }
+  function ramp(m,sec){
+    var t=ctx.currentTime;
+    master.gain.cancelScheduledValues(t);master.gain.setValueAtTime(master.gain.value,t);master.gain.linearRampToValueAtTime(m,t+sec);
+  }
+  /* music.mp3: fetched on page load, decoded once the audio context exists */
+  function fetchFile(){
+    if(fileState!=="idle") return;
+    fileState="loading";
+    try{
+      fetch("music.mp3").then(function(r){if(!r.ok) throw 0;return r.arrayBuffer()}).then(function(a){
+        raw=a;fileState="fetched";decode();
+      }).catch(function(){fileState="failed";begin()});
+    }catch(e){fileState="failed"}
+  }
+  function decode(){
+    if(!ctx||!raw||buf||dec) return;
+    dec=true;
+    var ab=raw;raw=null;
+    var ok=function(b){buf=b;dec=false;trim();begin()};
+    var bad=function(){fileState="failed";dec=false;begin()};
+    try{var p=ctx.decodeAudioData(ab,ok,bad);if(p&&p.catch)p.catch(function(){})}catch(e){bad()}
+  }
+  /* loop between the first and last audible sample so a decoder's padding never leaves a gap */
+  function trim(){
+    var sr=buf.sampleRate,len=buf.length,th=.0008,a=0,z=len-1,k,ch=[];
+    for(k=0;k<buf.numberOfChannels;k++) ch.push(buf.getChannelData(k));
+    function loud(i){for(var j=0;j<ch.length;j++) if(Math.abs(ch[j][i])>th) return true;return false}
+    while(a<len-1&&!loud(a)) a++;
+    while(z>a&&!loud(z)) z--;
+    ls=a/sr;le=(z+1)/sr;
+    if(le-ls<2){ls=0;le=buf.duration}
+  }
+  function playFile(t){
+    playing="file";
+    ramp(.9,1.4);
+    var g=ctx.createGain(),o=ctx.createBufferSource();
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+1.4);
+    o.buffer=buf;o.loop=true;o.loopStart=ls;o.loopEnd=le;
+    o.connect(g);g.connect(fm);
+    o.start(t+.05,ls);
+    src={o:o,g:g};
+  }
+  function playGen(t){
+    playing="gen";
+    ramp(.9,2.2);
+    ei=0;loopT=t+.9;clearInterval(timer);timer=setInterval(sched,40);sched();
+  }
+  /* called when audio is running and (re)tried when the file finishes loading or fails */
+  function begin(){
+    if(!on||!ctx||playing||ctx.state!=="running") return;
+    var t=ctx.currentTime;
+    if(buf){playFile(t);return}
+    if(fileState==="failed"){playGen(t);return}
+    clearTimeout(waitT);
+    waitT=setTimeout(function(){if(!buf&&!playing){fileState="failed";begin()}},6000);
+  }
   function start(){
     if(!ensure()) return;
     unlock();
     on=true;setBtn();
-    var go=function(){
-      if(!on) return;
-      var t=ctx.currentTime;
-      master.gain.cancelScheduledValues(t);master.gain.setValueAtTime(master.gain.value,t);master.gain.linearRampToValueAtTime(.9,t+2.2);
-      ei=0;loopT=t+.9;clearInterval(timer);timer=setInterval(sched,40);sched();
-    };
-    if(ctx.state==="running") go();
-    else ctx.resume().then(go).catch(function(){});
+    if(ctx.state==="running") begin();
+    else ctx.resume().then(begin).catch(function(){});
   }
   function stop(){
     on=false;setBtn();
+    clearTimeout(waitT);
     if(!ctx) return;
-    var t=ctx.currentTime;
-    master.gain.cancelScheduledValues(t);master.gain.setValueAtTime(master.gain.value,t);master.gain.linearRampToValueAtTime(0,t+.35);
+    var t=ctx.currentTime,old=src;
+    ramp(0,.35);
     clearInterval(timer);timer=null;
+    playing=null;src=null;
+    if(old){
+      old.g.gain.cancelScheduledValues(t);old.g.gain.setValueAtTime(old.g.gain.value,t);old.g.gain.linearRampToValueAtTime(0,t+.35);
+      try{old.o.stop(t+.4)}catch(e){}
+    }
     setTimeout(function(){
       if(on) return;
       if(ctx&&ctx.state==="running") ctx.suspend();
@@ -578,7 +640,8 @@ var Snd=(function(){
     if(document.hidden){if(ctx.state==="running") ctx.suspend()}
     else if(on){ctx.resume().catch(function(){})}
   });
-  return{start:start,stop:stop,tap:tap,chime:chime,stats:function(){return{state:ctx&&ctx.state,notes:n,on:on}}};
+  fetchFile();
+  return{start:start,stop:stop,tap:tap,chime:chime,stats:function(){return{state:ctx&&ctx.state,notes:n,on:on,mode:playing,file:fileState,loop:[ls,le],gain:src?src.g.gain.value:0}}};
 })();
 </script>
 
@@ -629,9 +692,21 @@ var Snd=(function(){
     var name=Object.prototype.hasOwnProperty.call(ROSTER,code)?ROSTER[code]:"";
     var shown=name||"Эрхэм зочин",long=shown.length>11;
     $("gName").textContent=shown;$("gName").classList.toggle("long",long);
+    fit();
+  }
+  /* The name is always one whole line: shrink the type until it fits, never cut or wrap it. */
+  function fit(){
+    var g=$("gName");if(!g||!g.clientWidth)return;
+    g.style.fontSize="";
+    var fs=parseFloat(getComputedStyle(g).fontSize),n=0;
+    while(g.scrollWidth>g.clientWidth+0.5&&fs>12&&n<80){fs-=1;g.style.fontSize=fs+"px";n++}
   }
   apply();
   window.addEventListener("hashchange",apply);
+  window.addEventListener("resize",fit);
+  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fit);
+  [150,700,1600,3200].forEach(function(ms){setTimeout(fit,ms)});
+  if(window.ResizeObserver)new ResizeObserver(fit).observe($("gName").parentNode);
 })();
 </script>
 </body>
